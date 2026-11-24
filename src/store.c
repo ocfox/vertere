@@ -2,6 +2,7 @@
 #include "vertere.h"
 
 #include <errno.h>
+#include <glib/gstdio.h>
 #include <sqlite3.h>
 #include <string.h>
 
@@ -220,7 +221,7 @@ static VertereStore *store_from_db(sqlite3 *db, GError **error) {
 
 VertereStore *vertere_store_open(const char *path, GError **error) {
     g_autofree char *dir = g_path_get_dirname(path);
-    if (g_mkdir_with_parents(dir, 0o755) != 0) {
+    if (g_mkdir_with_parents(dir, 0o700) != 0) {
         g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
                     "cannot create %s", dir);
         return nullptr;
@@ -233,6 +234,12 @@ VertereStore *vertere_store_open(const char *path, GError **error) {
         if (db != nullptr) {
             sqlite3_close(db);
         }
+        return nullptr;
+    }
+    if (g_chmod(path, 0o600) != 0) {
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                    "cannot restrict permissions on %s", path);
+        sqlite3_close(db);
         return nullptr;
     }
     return store_from_db(db, error);

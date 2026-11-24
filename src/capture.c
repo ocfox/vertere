@@ -39,47 +39,61 @@ bool vertere_png_dimensions(
     return true;
 }
 
-[[nodiscard]]
-static bool run_program(
-    const char *const *argv,
-    GBytes **out_stdout,
-    int *out_exit_code,
-    GError **error
-) {
-    g_autoptr(GError) local_err = nullptr;
-    g_autoptr(GSubprocess) proc = g_subprocess_newv(
-        argv,
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
-        &local_err);
-    if (proc == nullptr) {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 1,
-                    "cannot run `%s` — is it installed? (%s)",
-                    argv[0], local_err->message);
-        return false;
-    }
+typedef void (*RunProgramCallback)(
+    GBytes *stdout_bytes,
+    int exit_code,
+    const GError *error,
+    gpointer user_data
+);
 
+typedef struct {
+    GSubprocess *proc;
+    char *prog_name;
+    bool allow_nonzero;
+    RunProgramCallback on_done;
+    gpointer user_data;
+    GDestroyNotify destroy_data;
+} ProgramCtx;
+
+static void program_ctx_free(ProgramCtx *ctx) {
+    if (ctx->destroy_data != nullptr && ctx->user_data != nullptr) {
+        ctx->destroy_data(ctx->user_data);
+    }
+    g_clear_object(&ctx->proc);
+    g_free(ctx->prog_name);
+    g_free(ctx);
+}
+
+static void on_communicate_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    ProgramCtx *ctx = user_data;
+    GSubprocess *proc = G_SUBPROCESS(source);
+
+    g_autoptr(GError) error = nullptr;
     g_autoptr(GBytes) stdout_bytes = nullptr;
     g_autoptr(GBytes) stderr_bytes = nullptr;
-    if (!g_subprocess_communicate(proc, nullptr, nullptr, &stdout_bytes, &stderr_bytes, error)) {
-        return false;
+    if (!g_subprocess_communicate_finish(proc, res, &stdout_bytes, &stderr_bytes, &error)) {
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            g_subprocess_force_exit(proc);
+        }
+        ctx->on_done(nullptr, -1, error, ctx->user_data);
+        program_ctx_free(ctx);
+        return;
     }
 
     bool exited = g_subprocess_get_if_exited(proc);
     int status = exited ? g_subprocess_get_exit_status(proc) : -1;
-    if (out_exit_code != nullptr) {
-        *out_exit_code = status;
-    }
 
     if (exited && status == 0) {
-        if (out_stdout != nullptr) {
-            *out_stdout = g_steal_pointer(&stdout_bytes);
-        }
-        return true;
+        ctx->on_done(stdout_bytes, status, nullptr, ctx->user_data);
+        program_ctx_free(ctx);
+        return;
     }
 
-    if (out_exit_code != nullptr) {
+    if (ctx->allow_nonzero) {
         /* Caller inspects non-zero exit code (e.g. slurp cancellation). */
-        return true;
+        ctx->on_done(nullptr, status, nullptr, ctx->user_data);
+        program_ctx_free(ctx);
+        return;
     }
 
     gsize err_len = 0;
@@ -89,13 +103,50 @@ static bool run_program(
     g_autofree char *err_copy = err_raw != nullptr ? g_strndup(err_raw, err_len) : g_strdup("");
     g_autofree char *err_msg = vertere_trim_dup(err_copy);
     if (*err_msg == '\0') {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 2,
-                    "`%s` failed (status %d)", argv[0], status);
+        g_set_error(&error, VERTERE_CAPTURE_ERROR, 2,
+                    "`%s` failed (status %d)", ctx->prog_name, status);
     } else {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 2,
-                    "`%s` failed (status %d): %s", argv[0], status, err_msg);
+        g_set_error(&error, VERTERE_CAPTURE_ERROR, 2,
+                    "`%s` failed (status %d): %s", ctx->prog_name, status, err_msg);
     }
-    return false;
+    ctx->on_done(nullptr, status, error, ctx->user_data);
+    program_ctx_free(ctx);
+}
+
+static void run_program_async(
+    const char *const *argv,
+    GCancellable *cancellable,
+    bool allow_nonzero,
+    RunProgramCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+) {
+    g_autoptr(GError) local_err = nullptr;
+    GSubprocess *proc = g_subprocess_newv(
+        argv,
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE,
+        &local_err);
+    if (proc == nullptr) {
+        g_autoptr(GError) err = g_error_new(
+            VERTERE_CAPTURE_ERROR, 1,
+            "cannot run `%s` — is it installed? (%s)",
+            argv[0], local_err->message);
+        on_done(nullptr, -1, err, user_data);
+        if (destroy_data != nullptr && user_data != nullptr) {
+            destroy_data(user_data);
+        }
+        return;
+    }
+
+    ProgramCtx *ctx = g_new0(ProgramCtx, 1);
+    ctx->proc = proc;
+    ctx->prog_name = g_strdup(argv[0]);
+    ctx->allow_nonzero = allow_nonzero;
+    ctx->on_done = on_done;
+    ctx->user_data = user_data;
+    ctx->destroy_data = destroy_data;
+
+    g_subprocess_communicate_async(proc, nullptr, cancellable, on_communicate_done, ctx);
 }
 
 [[nodiscard]]
@@ -149,63 +200,164 @@ static GBytes *limit_png_size(GBytes *png, GError **error) {
     return g_bytes_new_take(g_steal_pointer(&out_buf), out_len);
 }
 
-GBytes *vertere_capture_screenshot(bool *out_cancelled, GError **error) {
-    *out_cancelled = false;
+typedef struct {
+    GCancellable *cancellable;
+    VertereScreenshotCallback on_done;
+    gpointer user_data;
+    GDestroyNotify destroy_data;
+} ShotCtx;
 
-    const char *const slurp_argv[] = {"slurp", "-f", "%x,%y %wx%h", nullptr};
-    g_autoptr(GBytes) slurp_out = nullptr;
-    int slurp_status = 0;
-    if (!run_program(slurp_argv, &slurp_out, &slurp_status, error)) {
-        return nullptr;
+static void shot_ctx_free(ShotCtx *ctx) {
+    if (ctx->destroy_data != nullptr && ctx->user_data != nullptr) {
+        ctx->destroy_data(ctx->user_data);
     }
-    if (slurp_status != 0) {
-        *out_cancelled = true;
-        return nullptr;
+    g_clear_object(&ctx->cancellable);
+    g_free(ctx);
+}
+
+static void on_grim_done(
+    GBytes *grim_out,
+    int,
+    const GError *error,
+    gpointer user_data
+) {
+    ShotCtx *ctx = user_data;
+    if (error != nullptr) {
+        ctx->on_done(nullptr, false, error, ctx->user_data);
+        shot_ctx_free(ctx);
+        return;
+    }
+    if (grim_out == nullptr || g_bytes_get_size(grim_out) == 0) {
+        g_autoptr(GError) err = g_error_new_literal(
+            VERTERE_CAPTURE_ERROR, 6, "grim produced an empty image");
+        ctx->on_done(nullptr, false, err, ctx->user_data);
+        shot_ctx_free(ctx);
+        return;
+    }
+
+    g_autoptr(GError) err = nullptr;
+    g_autoptr(GBytes) sized = limit_png_size(grim_out, &err);
+    ctx->on_done(sized, false, err, ctx->user_data);
+    shot_ctx_free(ctx);
+}
+
+static void on_slurp_done(
+    GBytes *slurp_out,
+    int status,
+    const GError *error,
+    gpointer user_data
+) {
+    ShotCtx *ctx = user_data;
+    if (error != nullptr) {
+        ctx->on_done(nullptr, false, error, ctx->user_data);
+        shot_ctx_free(ctx);
+        return;
+    }
+    if (status != 0) {
+        ctx->on_done(nullptr, true, nullptr, ctx->user_data);
+        shot_ctx_free(ctx);
+        return;
     }
 
     gsize region_len = 0;
     const char *region_raw = g_bytes_get_data(slurp_out, &region_len);
     if (!g_utf8_validate(region_raw, (gssize)region_len, nullptr)) {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 5, "slurp printed invalid UTF-8");
-        return nullptr;
+        g_autoptr(GError) err = g_error_new_literal(
+            VERTERE_CAPTURE_ERROR, 5, "slurp printed invalid UTF-8");
+        ctx->on_done(nullptr, false, err, ctx->user_data);
+        shot_ctx_free(ctx);
+        return;
     }
     g_autofree char *region_copy = g_strndup(region_raw, region_len);
     g_autofree char *region = vertere_trim_dup(region_copy);
 
     const char *const grim_argv[] = {"grim", "-g", region, "-", nullptr};
-    g_autoptr(GBytes) grim_out = nullptr;
-    if (!run_program(grim_argv, &grim_out, nullptr, error)) {
-        return nullptr;
-    }
-    if (g_bytes_get_size(grim_out) == 0) {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 6, "grim produced an empty image");
-        return nullptr;
-    }
-
-    return limit_png_size(grim_out, error);
+    run_program_async(grim_argv, ctx->cancellable, false, on_grim_done, ctx, nullptr);
 }
 
-[[nodiscard]]
-static char *paste_text(const char *const *argv, GError **error) {
-    g_autoptr(GBytes) out = nullptr;
-    if (!run_program(argv, &out, nullptr, error)) {
-        return nullptr;
+void vertere_capture_screenshot_async(
+    GCancellable *cancellable,
+    VertereScreenshotCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+) {
+    ShotCtx *ctx = g_new0(ShotCtx, 1);
+    ctx->cancellable = cancellable != nullptr ? g_object_ref(cancellable) : nullptr;
+    ctx->on_done = on_done;
+    ctx->user_data = user_data;
+    ctx->destroy_data = destroy_data;
+
+    const char *const slurp_argv[] = {"slurp", "-f", "%x,%y %wx%h", nullptr};
+    run_program_async(slurp_argv, cancellable, true, on_slurp_done, ctx, nullptr);
+}
+
+typedef struct {
+    VertereTextCaptureCallback on_done;
+    gpointer user_data;
+    GDestroyNotify destroy_data;
+} PasteCtx;
+
+static void paste_ctx_free(gpointer data) {
+    PasteCtx *ctx = data;
+    if (ctx->destroy_data != nullptr && ctx->user_data != nullptr) {
+        ctx->destroy_data(ctx->user_data);
+    }
+    g_free(ctx);
+}
+
+static void on_paste_done(
+    GBytes *out,
+    int,
+    const GError *error,
+    gpointer user_data
+) {
+    PasteCtx *ctx = user_data;
+    if (error != nullptr) {
+        ctx->on_done(nullptr, error, ctx->user_data);
+        return;
     }
     gsize len = 0;
-    const char *raw = g_bytes_get_data(out, &len);
+    const char *raw = out != nullptr ? g_bytes_get_data(out, &len) : nullptr;
     if (len > 0 && !g_utf8_validate(raw, (gssize)len, nullptr)) {
-        g_set_error(error, VERTERE_CAPTURE_ERROR, 7, "the text is not valid UTF-8");
-        return nullptr;
+        g_autoptr(GError) err = g_error_new_literal(
+            VERTERE_CAPTURE_ERROR, 7, "the text is not valid UTF-8");
+        ctx->on_done(nullptr, err, ctx->user_data);
+        return;
     }
-    return g_strndup(raw != nullptr ? raw : "", len);
+    g_autofree char *text = g_strndup(raw != nullptr ? raw : "", len);
+    ctx->on_done(text, nullptr, ctx->user_data);
 }
 
-char *vertere_capture_clipboard(GError **error) {
+static void paste_text_async(
+    const char *const *argv,
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+) {
+    PasteCtx *ctx = g_new0(PasteCtx, 1);
+    ctx->on_done = on_done;
+    ctx->user_data = user_data;
+    ctx->destroy_data = destroy_data;
+    run_program_async(argv, cancellable, false, on_paste_done, ctx, paste_ctx_free);
+}
+
+void vertere_capture_clipboard_async(
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+) {
     const char *const argv[] = {"wl-paste", "--no-newline", "--type", "text", nullptr};
-    return paste_text(argv, error);
+    paste_text_async(argv, cancellable, on_done, user_data, destroy_data);
 }
 
-char *vertere_capture_selection(GError **error) {
+void vertere_capture_selection_async(
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+) {
     const char *const argv[] = {"wl-paste", "--primary", "--no-newline", "--type", "text", nullptr};
-    return paste_text(argv, error);
+    paste_text_async(argv, cancellable, on_done, user_data, destroy_data);
 }

@@ -43,6 +43,29 @@ static void test_splits_when_separator_glued(void) {
     g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
 }
 
+static void test_splits_when_separator_split_across_chunks(void) {
+    g_autoptr(VertereReply) r1 = vertere_reply_new();
+    vertere_reply_push(r1, "你好\n\xe2");
+    g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
+    g_assert_false(vertere_reply_has_source(r1));
+    vertere_reply_push(r1, "\x81\x82\nHello");
+    g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
+    g_assert_cmpstr(vertere_reply_source(r1), ==, "Hello");
+    g_assert_true(vertere_reply_has_source(r1));
+
+    const char *d2[] = {"你好\xe2\x81", "\x82", "Hello"};
+    g_autoptr(VertereReply) r2 = reply_of(d2, _Countof(d2));
+    g_assert_cmpstr(vertere_reply_translation(r2), ==, "你好");
+    g_assert_cmpstr(vertere_reply_source(r2), ==, "Hello");
+    g_assert_true(vertere_reply_has_source(r2));
+
+    const char *d3[] = {"你好\xe2", "\x81", "\x82Hello"};
+    g_autoptr(VertereReply) r3 = reply_of(d3, _Countof(d3));
+    g_assert_cmpstr(vertere_reply_translation(r3), ==, "你好");
+    g_assert_cmpstr(vertere_reply_source(r3), ==, "Hello");
+    g_assert_true(vertere_reply_has_source(r3));
+}
+
 static void test_keeps_second_separator_in_source(void) {
     const char *d[] = {"你好\n\xe2\x81\x82\nHello \xe2\x81\x82 world"};
     g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
@@ -114,6 +137,7 @@ int main(int argc, char **argv) {
     g_test_add_func("/translate/splits_from_source", test_splits_translation_from_source);
     g_test_add_func("/translate/sep_alone", test_splits_when_separator_arrives_alone);
     g_test_add_func("/translate/sep_glued", test_splits_when_separator_glued);
+    g_test_add_func("/translate/sep_split_across_chunks", test_splits_when_separator_split_across_chunks);
     g_test_add_func("/translate/keeps_second_sep", test_keeps_second_separator_in_source);
     g_test_add_func("/translate/keeps_newlines", test_keeps_newlines_inside_each_part);
     g_test_add_func("/translate/missing_or_empty_source", test_tolerates_missing_or_empty_source);

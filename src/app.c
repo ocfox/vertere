@@ -12,6 +12,7 @@ struct _VertereApp {
     VertereSettings *cached_settings;
     VertereProvider *cached_provider;
     VertereTray *tray;
+    GCancellable *capture_cancel;
     bool holding;
 };
 
@@ -86,12 +87,17 @@ static VertereProvider *get_session_provider(
 VertereApp *vertere_app_new(GtkApplication *gtk_app) {
     VertereApp *app = g_new0(VertereApp, 1);
     app->gtk_app = gtk_app;
+    app->capture_cancel = g_cancellable_new();
     return app;
 }
 
 void vertere_app_free(VertereApp *app) {
     if (app == nullptr) {
         return;
+    }
+    if (app->capture_cancel != nullptr) {
+        g_cancellable_cancel(app->capture_cancel);
+        g_clear_object(&app->capture_cancel);
     }
     if (app->holding) {
         g_application_release(G_APPLICATION(app->gtk_app));
@@ -250,46 +256,87 @@ static void run_translation(
     }
 }
 
-void vertere_app_shot(VertereApp *app) {
-    bool cancelled = false;
-    g_autoptr(GError) err = nullptr;
-    g_autoptr(GBytes) png = vertere_capture_screenshot(&cancelled, &err);
-    if (cancelled) {
+typedef struct {
+    VertereApp *app;
+    VertereKind kind;
+    const char *when_empty;
+} CaptureRunCtx;
+
+static void capture_run_ctx_free(gpointer data) {
+    CaptureRunCtx *ctx = data;
+    g_application_release(G_APPLICATION(ctx->app->gtk_app));
+    g_free(ctx);
+}
+
+static void on_shot_captured(
+    GBytes *png,
+    bool cancelled,
+    const GError *error,
+    gpointer user_data
+) {
+    CaptureRunCtx *ctx = user_data;
+    if (cancelled || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         return;
     }
     if (png == nullptr) {
-        vertere_ui_show_error(app->gtk_app, err->message);
+        vertere_ui_show_error(ctx->app->gtk_app, error->message);
         return;
     }
-    run_translation(app, VERTERE_KIND_SHOT, png, nullptr);
+    run_translation(ctx->app, VERTERE_KIND_SHOT, png, nullptr);
 }
 
-static void run_text_capture(
-    VertereApp *app,
-    VertereKind kind,
-    char *(*capture_fn)(GError **),
-    const char *when_empty
-) {
-    g_autoptr(GError) err = nullptr;
-    g_autofree char *text = capture_fn(&err);
-    if (text == nullptr) {
-        vertere_ui_show_error(app->gtk_app, err->message);
+void vertere_app_shot(VertereApp *app) {
+    CaptureRunCtx *ctx = g_new0(CaptureRunCtx, 1);
+    ctx->app = app;
+    ctx->kind = VERTERE_KIND_SHOT;
+    g_application_hold(G_APPLICATION(app->gtk_app));
+    vertere_capture_screenshot_async(
+        app->capture_cancel, on_shot_captured, ctx, capture_run_ctx_free);
+}
+
+static void on_text_captured(const char *text, const GError *error, gpointer user_data) {
+    CaptureRunCtx *ctx = user_data;
+    if (error != nullptr) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            vertere_ui_show_error(ctx->app->gtk_app, error->message);
+        }
         return;
     }
     g_autofree char *trimmed = vertere_trim_dup(text);
     if (*trimmed == '\0') {
-        vertere_ui_show_error(app->gtk_app, when_empty);
+        vertere_ui_show_error(ctx->app->gtk_app, ctx->when_empty);
         return;
     }
-    run_translation(app, kind, nullptr, text);
+    run_translation(ctx->app, ctx->kind, nullptr, text);
+}
+
+typedef void (*TextCaptureAsyncFn)(
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+);
+
+static void run_text_capture(
+    VertereApp *app,
+    VertereKind kind,
+    TextCaptureAsyncFn capture_fn,
+    const char *when_empty
+) {
+    CaptureRunCtx *ctx = g_new0(CaptureRunCtx, 1);
+    ctx->app = app;
+    ctx->kind = kind;
+    ctx->when_empty = when_empty;
+    g_application_hold(G_APPLICATION(app->gtk_app));
+    capture_fn(app->capture_cancel, on_text_captured, ctx, capture_run_ctx_free);
 }
 
 void vertere_app_clip(VertereApp *app) {
-    run_text_capture(app, VERTERE_KIND_CLIP, vertere_capture_clipboard, "the clipboard is empty");
+    run_text_capture(app, VERTERE_KIND_CLIP, vertere_capture_clipboard_async, "the clipboard is empty");
 }
 
 void vertere_app_select(VertereApp *app) {
-    run_text_capture(app, VERTERE_KIND_SELECT, vertere_capture_selection, "nothing is selected");
+    run_text_capture(app, VERTERE_KIND_SELECT, vertere_capture_selection_async, "nothing is selected");
 }
 
 static bool save_settings_cb(const VertereSettings *settings, GError **error, gpointer user_data) {

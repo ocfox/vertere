@@ -1,7 +1,21 @@
 #pragma once
 
+#include <gio/gio.h>
 #include <glib.h>
 #include <stdint.h>
+
+typedef void (*VertereScreenshotCallback)(
+    GBytes *png,
+    bool cancelled,
+    const GError *error,
+    gpointer user_data
+);
+
+typedef void (*VertereTextCaptureCallback)(
+    const char *text,
+    const GError *error,
+    gpointer user_data
+);
 
 /**
  * Extracts width and height from a PNG IHDR chunk.
@@ -17,22 +31,38 @@ bool vertere_png_dimensions(
 
 /**
  * Lets the user drag a region via `slurp`, captures it via `grim`, and shrinks
- * oversized images (> 2048px on either side).
+ * oversized images (> 2048px on either side) asynchronously.
  *
- * If the user cancels selection, sets *out_cancelled = true and returns nullptr
- * with @error unset.
+ * If the user cancels selection, calls @on_done with cancelled = true and
+ * error = nullptr.
  */
-[[nodiscard]] [[gnu::nonnull(1)]]
-GBytes *vertere_capture_screenshot(bool *out_cancelled, GError **error);
+[[gnu::nonnull(2)]]
+void vertere_capture_screenshot_async(
+    GCancellable *cancellable,
+    VertereScreenshotCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+);
 
 /**
- * Reads plain text from the Wayland clipboard via `wl-paste`.
+ * Reads plain text from the Wayland clipboard via `wl-paste` asynchronously.
  */
-[[nodiscard]]
-char *vertere_capture_clipboard(GError **error);
+[[gnu::nonnull(2)]]
+void vertere_capture_clipboard_async(
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+);
 
 /**
- * Reads plain text from the Wayland primary selection via `wl-paste --primary`.
+ * Reads plain text from the Wayland primary selection via `wl-paste --primary`
+ * asynchronously.
  */
-[[nodiscard]]
-char *vertere_capture_selection(GError **error);
+[[gnu::nonnull(2)]]
+void vertere_capture_selection_async(
+    GCancellable *cancellable,
+    VertereTextCaptureCallback on_done,
+    gpointer user_data,
+    GDestroyNotify destroy_data
+);

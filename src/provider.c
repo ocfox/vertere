@@ -46,7 +46,6 @@ VertereProvider *vertere_provider_new(
 
     g_autofree char *trimmed_extra = vertere_trim_dup(settings->extra_json);
     if (!vertere_provider_validate_extra_json(trimmed_extra, error)) {
-        g_free(trimmed_key);
         return nullptr;
     }
 
@@ -193,6 +192,7 @@ bool vertere_provider_validate_models_json(
 typedef struct {
     VertereProvider *provider;
     GCancellable *cancellable;
+    gulong cancel_handler_id;
     GCancellable *timeout_cancel;
     guint timeout_id;
     bool timed_out;
@@ -205,6 +205,10 @@ typedef struct {
 static void check_ctx_free(CheckCtx *ctx) {
     if (ctx->timeout_id != 0) {
         g_source_remove(ctx->timeout_id);
+    }
+    if (ctx->cancel_handler_id != 0 && ctx->cancellable != nullptr) {
+        g_cancellable_disconnect(ctx->cancellable, ctx->cancel_handler_id);
+        ctx->cancel_handler_id = 0;
     }
     if (ctx->destroy_data != nullptr && ctx->user_data != nullptr) {
         ctx->destroy_data(ctx->user_data);
@@ -301,7 +305,8 @@ void vertere_provider_check_model(
     ctx->destroy_data = destroy_data;
 
     if (ctx->cancellable != nullptr) {
-        g_cancellable_connect(ctx->cancellable, G_CALLBACK(on_check_cancelled), ctx, nullptr);
+        ctx->cancel_handler_id = g_cancellable_connect(
+            ctx->cancellable, G_CALLBACK(on_check_cancelled), ctx, nullptr);
     }
     ctx->timeout_id = g_timeout_add_seconds(CONNECT_TIMEOUT_SECS, on_check_timeout, ctx);
 
@@ -509,8 +514,9 @@ static void on_line_read(GObject *source, GAsyncResult *res, gpointer user_data)
         return;
     }
     if (g_cancellable_is_cancelled(ctx->io_cancel)) {
-        g_autoptr(GError) cancel_err = g_error_new_literal(
-            G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+        g_autoptr(GError) cancel_err = ctx->timed_out
+            ? g_error_new(VERTERE_PROVIDER_ERROR, 9, "%s", ctx->timeout_reason)
+            : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
         stream_ctx_finish(ctx, cancel_err);
         return;
     }

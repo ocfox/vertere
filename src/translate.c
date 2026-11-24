@@ -57,9 +57,31 @@ char *vertere_text_system_prompt(const char *target_lang, const char *fallback_l
         directive);
 }
 
+static size_t pending_separator_prefix(const VertereReply *reply) {
+    if (!reply->expects_source || reply->past_separator) {
+        return 0;
+    }
+    size_t len = reply->translation_raw->len;
+    const char *str = reply->translation_raw->str;
+    constexpr size_t sep_len = sizeof(VERTERE_SEPARATOR) - 1;
+    for (size_t prefix = MIN(len, sep_len - 1); prefix > 0; prefix--) {
+        if (memcmp(str + len - prefix, VERTERE_SEPARATOR, prefix) == 0) {
+            return prefix;
+        }
+    }
+    return 0;
+}
+
 static void refresh_trimmed(VertereReply *reply) {
     g_free(reply->translation_trimmed);
-    reply->translation_trimmed = vertere_trim_dup(reply->translation_raw->str);
+    size_t pending = pending_separator_prefix(reply);
+    if (pending > 0) {
+        g_autofree char *visible = g_strndup(
+            reply->translation_raw->str, reply->translation_raw->len - pending);
+        reply->translation_trimmed = vertere_trim_dup(visible);
+    } else {
+        reply->translation_trimmed = vertere_trim_dup(reply->translation_raw->str);
+    }
     g_free(reply->source_trimmed);
     reply->source_trimmed = vertere_trim_dup(reply->source_raw->str);
 }
@@ -97,26 +119,31 @@ void vertere_reply_push(VertereReply *reply, const char *delta) {
     if (delta == nullptr || *delta == '\0') {
         return;
     }
-    if (!reply->expects_source) {
-        g_string_append(reply->translation_raw, delta);
+    if (!reply->expects_source || reply->past_separator) {
+        GString *dst = reply->past_separator ? reply->source_raw : reply->translation_raw;
+        g_string_append(dst, delta);
         refresh_trimmed(reply);
         return;
     }
 
-    const char *rest = delta;
-    if (!reply->past_separator) {
-        const char *sep = strstr(rest, VERTERE_SEPARATOR);
-        if (sep != nullptr) {
-            g_string_append_len(reply->translation_raw, rest, (gssize)(sep - rest));
-            reply->past_separator = true;
-            rest = sep + strlen(VERTERE_SEPARATOR);
-        } else {
-            g_string_append(reply->translation_raw, rest);
-            refresh_trimmed(reply);
-            return;
+    constexpr size_t sep_len = sizeof(VERTERE_SEPARATOR) - 1;
+    size_t old_len = reply->translation_raw->len;
+    size_t search_from = old_len >= (sep_len - 1) ? old_len - (sep_len - 1) : 0;
+    g_string_append(reply->translation_raw, delta);
+
+    const char *sep = strstr(reply->translation_raw->str + search_from, VERTERE_SEPARATOR);
+    if (sep != nullptr) {
+        size_t sep_offset = (size_t)(sep - reply->translation_raw->str);
+        size_t after_offset = sep_offset + sep_len;
+        if (after_offset < reply->translation_raw->len) {
+            g_string_append_len(
+                reply->source_raw,
+                reply->translation_raw->str + after_offset,
+                (gssize)(reply->translation_raw->len - after_offset));
         }
+        g_string_truncate(reply->translation_raw, sep_offset);
+        reply->past_separator = true;
     }
-    g_string_append(reply->source_raw, rest);
     refresh_trimmed(reply);
 }
 

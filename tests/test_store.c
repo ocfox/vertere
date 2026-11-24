@@ -110,6 +110,9 @@ static void test_reopening_file(void) {
     {
         g_autoptr(VertereStore) s1 = vertere_store_open(path, &err);
         g_assert_no_error(err);
+        GStatBuf st_file = {};
+        g_assert_cmpint(g_stat(path, &st_file), ==, 0);
+        g_assert_cmpuint(st_file.st_mode & 0o777, ==, 0o600);
         VertereRecord r = make_rec("Hello", "你好");
         g_assert_true(vertere_store_add(s1, &r, nullptr, &err));
     }
