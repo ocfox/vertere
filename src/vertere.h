@@ -17,12 +17,6 @@ static constexpr char VERTERE_LAYER_NAMESPACE[] = "vertere";
  */
 static constexpr char VERTERE_API_KEY_ENV[] = "API_KEY";
 
-/**
- * Single-character separator emitted between translation and source transcription
- * for image translation requests.
- */
-static constexpr char VERTERE_SEPARATOR[] = "\xe2\x81\x82"; /* U+2042 ASTERISM ⁂ */
-
 static constexpr char VERTERE_DEFAULT_TARGET_LANG[] = "Simplified Chinese";
 static constexpr char VERTERE_DEFAULT_FALLBACK_LANG[] = "English";
 static constexpr char VERTERE_DEFAULT_BASE_URL[] = "https://tokenhub.tencentmaas.com/v1";

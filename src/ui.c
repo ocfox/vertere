@@ -450,17 +450,13 @@ VertereBubbleHandle *vertere_ui_open_bubble(
     return h;
 }
 
-void vertere_bubble_push_delta(VertereBubbleHandle *h, const char *delta) {
-    g_autoptr(GtkWindow) win = g_weak_ref_get(&h->window_ref);
-    if (win == nullptr) {
-        return;
-    }
-
-    vertere_reply_push(h->reply, delta);
-
+static void sync_bubble_reply_labels(VertereBubbleHandle *h, bool keep_placeholder) {
     g_autoptr(GtkLabel) trans = g_weak_ref_get(&h->translation_ref);
     if (trans != nullptr) {
-        gtk_label_set_text(trans, vertere_reply_translation(h->reply));
+        const char *trans_text = vertere_reply_translation(h->reply);
+        if (!keep_placeholder || *trans_text != '\0') {
+            gtk_label_set_text(trans, trans_text);
+        }
     }
     if (vertere_reply_has_source(h->reply)) {
         const char *src_text = vertere_reply_source(h->reply);
@@ -475,6 +471,16 @@ void vertere_bubble_push_delta(VertereBubbleHandle *h, const char *delta) {
             }
         }
     }
+}
+
+void vertere_bubble_push_delta(VertereBubbleHandle *h, const char *delta) {
+    g_autoptr(GtkWindow) win = g_weak_ref_get(&h->window_ref);
+    if (win == nullptr) {
+        return;
+    }
+
+    vertere_reply_push(h->reply, delta);
+    sync_bubble_reply_labels(h, true);
 }
 
 void vertere_bubble_finish(VertereBubbleHandle *h, const GError *error) {
@@ -500,7 +506,10 @@ void vertere_bubble_finish(VertereBubbleHandle *h, const GError *error) {
         return;
     }
 
-    if (vertere_reply_is_empty(h->reply)) {
+    vertere_reply_finish(h->reply);
+    sync_bubble_reply_labels(h, false);
+
+    if (*vertere_reply_translation(h->reply) == '\0') {
         g_autoptr(GtkLabel) status = g_weak_ref_get(&h->status_ref);
         if (status != nullptr) {
             show_status(status, "No translation returned");

@@ -186,7 +186,7 @@ static void on_stream_done(const GError *error, gpointer user_data) {
 
 static void on_bubble_recorded(const VertereReply *reply, gpointer user_data) {
     TranslateRunCtx *ctx = user_data;
-    if (vertere_reply_is_empty(reply)) {
+    if (vertere_reply_is_empty(reply) || *vertere_reply_translation(reply) == '\0') {
         return;
     }
     g_autoptr(GError) err = nullptr;

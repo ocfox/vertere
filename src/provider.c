@@ -783,7 +783,7 @@ void vertere_provider_translate_image(
     json_builder_set_member_name(parts, "type");
     json_builder_add_string_value(parts, "text");
     json_builder_set_member_name(parts, "text");
-    json_builder_add_string_value(parts, "Translate the text in this image.");
+    json_builder_add_string_value(parts, "Transcribe and translate the text in this image.");
     json_builder_end_object(parts);
 
     json_builder_end_array(parts);
@@ -802,7 +802,7 @@ void vertere_provider_translate_text(
     gpointer user_data,
     GDestroyNotify destroy_data
 ) {
-    g_autofree char *prompt = g_strdup_printf("Translate the following text.\n\n%s", text);
+    g_autofree char *prompt = vertere_text_user_prompt(text);
 
     g_autoptr(JsonBuilder) parts = json_builder_new();
     json_builder_begin_array(parts);

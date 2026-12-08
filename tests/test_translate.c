@@ -13,135 +13,161 @@ static VertereReply *reply_of(const char *const *deltas, size_t n) {
     return r;
 }
 
-static void test_collects_translation_before_separator(void) {
-    const char *d[] = {"\xe4\xbd\xa0\xe5\xa5\xbd", "\xef\xbc\x8c", "\xe4\xb8\x96\xe7\x95\x8c"};
+static void test_collects_source_before_translation(void) {
+    const char *d[] = {"<source>\nHel", "lo, ", "world\n"};
     g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
-    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好，世界");
-    g_assert_cmpstr(vertere_reply_source(r), ==, "");
-    g_assert_false(vertere_reply_has_source(r));
-}
-
-static void test_splits_translation_from_source(void) {
-    const char *d[] = {"你好\n\xe2\x81\x82\nHello"};
-    g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
-    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
+    g_assert_cmpstr(vertere_reply_source(r), ==, "Hello, world");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "");
     g_assert_true(vertere_reply_has_source(r));
 }
 
-static void test_splits_when_separator_arrives_alone(void) {
-    const char *d[] = {"你好\n", "\xe2\x81\x82", "\nHello"};
+static void test_splits_source_and_translation(void) {
+    const char *d[] = {"<source>\nHello\n</source>\n<translation>\n你好\n</translation>"};
     g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
-    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
     g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
+    g_assert_true(vertere_reply_has_source(r));
 }
 
-static void test_splits_when_separator_glued(void) {
-    const char *d[] = {"你好\xe2\x81\x82Hel", "lo"};
-    g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
-    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
+static void test_splits_across_chunk_boundaries(void) {
+    g_autoptr(VertereReply) r = vertere_reply_new();
+    vertere_reply_push(r, "<sou");
+    g_assert_false(vertere_reply_has_source(r));
+    vertere_reply_push(r, "rce>Hel");
+    g_assert_cmpstr(vertere_reply_source(r), ==, "Hel");
+    vertere_reply_push(r, "lo</sou");
     g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
-}
-
-static void test_splits_when_separator_split_across_chunks(void) {
-    g_autoptr(VertereReply) r1 = vertere_reply_new();
-    vertere_reply_push(r1, "你好\n\xe2");
-    g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
-    g_assert_false(vertere_reply_has_source(r1));
-    vertere_reply_push(r1, "\x81\x82\nHello");
-    g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r1), ==, "Hello");
-    g_assert_true(vertere_reply_has_source(r1));
-
-    const char *d2[] = {"你好\xe2\x81", "\x82", "Hello"};
-    g_autoptr(VertereReply) r2 = reply_of(d2, _Countof(d2));
-    g_assert_cmpstr(vertere_reply_translation(r2), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r2), ==, "Hello");
-    g_assert_true(vertere_reply_has_source(r2));
-
-    const char *d3[] = {"你好\xe2", "\x81", "\x82Hello"};
-    g_autoptr(VertereReply) r3 = reply_of(d3, _Countof(d3));
-    g_assert_cmpstr(vertere_reply_translation(r3), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r3), ==, "Hello");
-    g_assert_true(vertere_reply_has_source(r3));
-}
-
-static void test_keeps_second_separator_in_source(void) {
-    const char *d[] = {"你好\n\xe2\x81\x82\nHello \xe2\x81\x82 world"};
-    g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
+    vertere_reply_push(r, "rce>\n<trans");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "");
+    vertere_reply_push(r, "lation>\xe4\xbd\xa0");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "\xe4\xbd\xa0");
+    vertere_reply_push(r, "\xe5\xa5\xbd</trans");
     g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r), ==, "Hello ⁂ world");
+    vertere_reply_push(r, "lation>");
+    vertere_reply_finish(r);
+    g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
 }
 
-static void test_keeps_newlines_inside_each_part(void) {
-    const char *d[] = {"第一行\n第二行\n\xe2\x81\x82\nline one\nline two"};
+static void test_ignores_preamble_and_trailing_text(void) {
+    const char *d[] = {
+        "```xml\n<source>Hello</source>\n<translation>你好</translation>\n```\nextra"
+    };
     g_autoptr(VertereReply) r = reply_of(d, _Countof(d));
-    g_assert_cmpstr(vertere_reply_translation(r), ==, "第一行\n第二行");
+    vertere_reply_finish(r);
+    g_assert_cmpstr(vertere_reply_source(r), ==, "Hello");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "你好");
+}
+
+static void test_keeps_newlines_and_lt_characters(void) {
+    g_autoptr(VertereReply) r = vertere_reply_new();
+    vertere_reply_push(r, "<source>\nline one\nline two\n</source>\n<translation>\n第一行\n");
+    vertere_reply_push(r, "a <");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "第一行\na");
+    vertere_reply_push(r, " b\n</translation>");
+    vertere_reply_finish(r);
     g_assert_cmpstr(vertere_reply_source(r), ==, "line one\nline two");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "第一行\na < b");
 }
 
-static void test_tolerates_missing_or_empty_source(void) {
+static void test_unstructured_fallback_on_finish(void) {
     const char *d1[] = {"你好"};
     g_autoptr(VertereReply) r1 = reply_of(d1, _Countof(d1));
+    g_assert_cmpstr(vertere_reply_translation(r1), ==, "");
+    vertere_reply_finish(r1);
     g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
-    g_assert_false(vertere_reply_has_source(r1));
-    g_assert_false(vertere_reply_is_empty(r1));
+    g_assert_cmpstr(vertere_reply_source(r1), ==, "");
 
-    const char *d2[] = {"你好\n\xe2\x81\x82\n"};
+    const char *d2[] = {"<source>Hello</source>\n你好"};
     g_autoptr(VertereReply) r2 = reply_of(d2, _Countof(d2));
+    vertere_reply_finish(r2);
+    g_assert_cmpstr(vertere_reply_source(r2), ==, "Hello");
     g_assert_cmpstr(vertere_reply_translation(r2), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r2), ==, "");
-    g_assert_true(vertere_reply_has_source(r2));
+
+    g_autoptr(VertereReply) r3 = vertere_reply_new();
+    vertere_reply_push(r3, "<source>Hello</source>\n<translation>a <");
+    vertere_reply_finish(r3);
+    g_assert_cmpstr(vertere_reply_translation(r3), ==, "a <");
 }
 
-static void test_ignores_empty_deltas_and_whitespace(void) {
-    const char *d1[] = {"", "你好", "", "\xe2\x81\x82", "", "Hello", ""};
+static void test_empty_and_hyphen_sentinel(void) {
+    const char *d1[] = {"<source></source>\n<translation></translation>"};
     g_autoptr(VertereReply) r1 = reply_of(d1, _Countof(d1));
-    g_assert_cmpstr(vertere_reply_translation(r1), ==, "你好");
-    g_assert_cmpstr(vertere_reply_source(r1), ==, "Hello");
+    vertere_reply_finish(r1);
+    g_assert_true(vertere_reply_is_empty(r1));
+    g_assert_cmpstr(vertere_reply_source(r1), ==, "");
+    g_assert_cmpstr(vertere_reply_translation(r1), ==, "");
 
     const char *d2[] = {"  \n ", "\t"};
     g_autoptr(VertereReply) r2 = reply_of(d2, _Countof(d2));
+    vertere_reply_finish(r2);
     g_assert_true(vertere_reply_is_empty(r2));
 
     g_autoptr(VertereReply) r3 = vertere_reply_new();
+    vertere_reply_push(r3, "-");
+    vertere_reply_finish(r3);
     g_assert_true(vertere_reply_is_empty(r3));
+    g_assert_cmpstr(vertere_reply_translation(r3), ==, "");
+
+    g_autoptr(VertereReply) r4 = vertere_reply_new_with_source("???");
+    vertere_reply_push(r4, " - \n");
+    vertere_reply_finish(r4);
+    g_assert_cmpstr(vertere_reply_source(r4), ==, "???");
+    g_assert_cmpstr(vertere_reply_translation(r4), ==, "");
+}
+
+static void test_text_mode_preserves_xml_like_content(void) {
+    g_autoptr(VertereReply) r = vertere_reply_new_with_source("<source>hello</source>");
+    vertere_reply_push(r, "<source>你好</source>");
+    vertere_reply_finish(r);
+    g_assert_true(vertere_reply_has_source(r));
+    g_assert_cmpstr(vertere_reply_source(r), ==, "<source>hello</source>");
+    g_assert_cmpstr(vertere_reply_translation(r), ==, "<source>你好</source>");
 }
 
 static void test_prompts(void) {
     g_autofree char *img = vertere_image_system_prompt("Simplified Chinese", "");
     g_assert_nonnull(strstr(img, "Simplified Chinese"));
-    g_assert_nonnull(strstr(img, VERTERE_SEPARATOR));
-    g_assert_nonnull(strstr(img, "repeat it unchanged"));
+    g_assert_nonnull(strstr(img, "<source>"));
+    g_assert_nonnull(strstr(img, "<translation>"));
+    g_assert_nonnull(strstr(img, "output it unchanged"));
     g_assert_null(strstr(img, "instead"));
+    g_assert_true(strstr(img, "<source>") < strstr(img, "<translation>"));
 
     g_autofree char *txt = vertere_text_system_prompt("Simplified Chinese", "");
     g_assert_nonnull(strstr(txt, "Simplified Chinese"));
-    g_assert_null(strstr(txt, VERTERE_SEPARATOR));
+    g_assert_nonnull(strstr(txt, "<source_text>"));
+    g_assert_null(strstr(txt, "<translation>"));
 
     g_autofree char *img_fb = vertere_image_system_prompt("Simplified Chinese", "English");
     g_autofree char *txt_fb = vertere_text_system_prompt("Simplified Chinese", "English");
     g_assert_nonnull(strstr(img_fb, "translate it into English instead"));
-    g_assert_null(strstr(img_fb, "repeat it unchanged"));
+    g_assert_null(strstr(img_fb, "output it unchanged"));
     g_assert_nonnull(strstr(txt_fb, "translate it into English instead"));
-    g_assert_null(strstr(txt_fb, "repeat it unchanged"));
+    g_assert_null(strstr(txt_fb, "output it unchanged"));
+
+    g_autofree char *same_lang = vertere_text_system_prompt("English", "english");
+    g_assert_nonnull(strstr(same_lang, "output it unchanged"));
+    g_assert_null(strstr(same_lang, "instead"));
 
     g_autofree char *img_blank = vertere_image_system_prompt("English", "   ");
     g_autofree char *img_empty = vertere_image_system_prompt("English", "");
     g_assert_cmpstr(img_blank, ==, img_empty);
+
+    g_autofree char *user_prompt = vertere_text_user_prompt("How do I exit vim?");
+    g_assert_nonnull(strstr(user_prompt, "<source_text>\nHow do I exit vim?\n</source_text>"));
 }
 
 int main(int argc, char **argv) {
     g_test_init(&argc, &argv, nullptr);
-    g_test_add_func("/translate/collects_before_sep", test_collects_translation_before_separator);
-    g_test_add_func("/translate/splits_from_source", test_splits_translation_from_source);
-    g_test_add_func("/translate/sep_alone", test_splits_when_separator_arrives_alone);
-    g_test_add_func("/translate/sep_glued", test_splits_when_separator_glued);
-    g_test_add_func("/translate/sep_split_across_chunks", test_splits_when_separator_split_across_chunks);
-    g_test_add_func("/translate/keeps_second_sep", test_keeps_second_separator_in_source);
-    g_test_add_func("/translate/keeps_newlines", test_keeps_newlines_inside_each_part);
-    g_test_add_func("/translate/missing_or_empty_source", test_tolerates_missing_or_empty_source);
-    g_test_add_func("/translate/empty_deltas_and_ws", test_ignores_empty_deltas_and_whitespace);
+    g_test_add_func("/translate/collects_source_first", test_collects_source_before_translation);
+    g_test_add_func("/translate/splits_source_and_translation", test_splits_source_and_translation);
+    g_test_add_func("/translate/splits_across_chunks", test_splits_across_chunk_boundaries);
+    g_test_add_func("/translate/ignores_preamble_and_trailing", test_ignores_preamble_and_trailing_text);
+    g_test_add_func("/translate/keeps_newlines_and_lt", test_keeps_newlines_and_lt_characters);
+    g_test_add_func("/translate/unstructured_fallback", test_unstructured_fallback_on_finish);
+    g_test_add_func("/translate/empty_and_hyphen_sentinel", test_empty_and_hyphen_sentinel);
+    g_test_add_func("/translate/text_mode_xml_content", test_text_mode_preserves_xml_like_content);
     g_test_add_func("/translate/prompts", test_prompts);
     return g_test_run();
 }

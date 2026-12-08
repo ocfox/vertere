@@ -17,7 +17,13 @@ char *vertere_image_system_prompt(const char *target_lang, const char *fallback_
 char *vertere_text_system_prompt(const char *target_lang, const char *fallback_lang);
 
 /**
- * Allocates a reply accumulator for an image translation (expects separator + source).
+ * Builds the user prompt wrapping @text in explicit source delimiters.
+ */
+[[nodiscard]] [[gnu::nonnull(1)]]
+char *vertere_text_user_prompt(const char *text);
+
+/**
+ * Allocates a reply accumulator for an image translation (expects source + translation).
  */
 [[nodiscard]]
 VertereReply *vertere_reply_new(void);
@@ -36,6 +42,13 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(VertereReply, vertere_reply_free)
  */
 [[gnu::nonnull(1)]]
 void vertere_reply_push(VertereReply *reply, const char *delta);
+
+/**
+ * Finalizes @reply at end-of-stream, flushing buffered partial tags, applying
+ * unstructured fallback if tags were omitted, and normalizing sentinel values.
+ */
+[[gnu::nonnull(1)]]
+void vertere_reply_finish(VertereReply *reply);
 
 /**
  * Returns the trimmed translation received so far (owned by @reply).
